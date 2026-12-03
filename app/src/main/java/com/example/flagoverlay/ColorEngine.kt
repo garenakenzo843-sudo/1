@@ -37,6 +37,7 @@ object ColorEngine {
     fun load(c: Context) {
         if (loaded) return
         app = c.applicationContext
+        Privileged.init(c)
         loaded = true
         val p = prefs()
         sel = p.getInt("sel", 0).coerceIn(0, CUSTOM)
@@ -78,8 +79,11 @@ object ColorEngine {
             if (!ok && !warned) {
                 warned = true
                 handler.post {
-                    Toast.makeText(app, "ปรับสีไม่สำเร็จ (ตรวจสอบสิทธิ์ root หรืออุปกรณ์อาจไม่รองรับ)",
-                        Toast.LENGTH_LONG).show()
+                    val m = Privileged.mode(app)
+                    val msg = if (m == Privileged.SHIZUKU)
+                        "ปรับสีผ่าน Shizuku ไม่สำเร็จ — ฟีเจอร์นี้ใช้ได้เฉพาะ Root บางเครื่อง"
+                    else "ปรับสีไม่สำเร็จ (ตรวจสอบสิทธิ์ root หรืออุปกรณ์อาจไม่รองรับ)"
+                    Toast.makeText(app, msg, Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -106,9 +110,5 @@ object ColorEngine {
         return sb.toString().trim()
     }
 
-    private fun su(cmd: String): Boolean = try {
-        val p = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start()
-        p.inputStream.bufferedReader().readText()
-        p.waitFor() == 0
-    } catch (e: Exception) { false }
+    private fun su(cmd: String): Boolean = Privileged.run(cmd).ok
 }
