@@ -8,6 +8,8 @@ object FlagStore {
     private const val PREF = "flags"
     private const val KEY = "json"
 
+    @Volatile var lastLocalWrite = 0L
+
     private var cache: LinkedHashMap<String, Any>? = null
     private var sorted: List<String>? = null
 
@@ -32,6 +34,7 @@ object FlagStore {
     }
 
     private fun persist(c: Context) {
+        lastLocalWrite = System.currentTimeMillis()
         val s = json(c)
         prefs(c).edit().putString(KEY, s).apply()
         if (isAuto(c)) RootWriter.writeAsync(s)
@@ -39,6 +42,22 @@ object FlagStore {
 
     /** JSON แบบกะทัดรัด สำหรับเขียนลงไฟล์ ClientAppSettings.json */
     fun compact(c: Context): String = json(c)
+
+    fun isWatch(c: Context): Boolean = prefs(c).getBoolean("watch", false)
+    fun setWatch(c: Context, v: Boolean) { prefs(c).edit().putBoolean("watch", v).apply() }
+
+    /** รับค่าจากไฟล์ที่ถูกแก้จากภายนอก: แทนที่ข้อมูลในแอปโดยไม่เขียนกลับลงไฟล์ คืน true ถ้ามีอะไรเปลี่ยน */
+    fun applyExternal(c: Context, text: String): Boolean = try {
+        val o = JSONObject(text)
+        val m = LinkedHashMap<String, Any>()
+        for (k in o.keys()) m[k] = o.get(k)
+        if (m == map(c)) false else {
+            cache = m
+            sorted = null
+            prefs(c).edit().putString(KEY, json(c)).apply()
+            true
+        }
+    } catch (e: Exception) { false }
 
     fun isAuto(c: Context): Boolean = prefs(c).getBoolean("auto", false)
     fun setAuto(c: Context, v: Boolean) { prefs(c).edit().putBoolean("auto", v).apply() }
