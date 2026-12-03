@@ -3,23 +3,57 @@ package com.example.flagoverlay
 import android.app.*
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.os.IBinder
+import android.text.Editable
 import android.text.InputType
+import android.text.TextUtils
+import android.text.TextWatcher
 import android.view.*
+import android.view.inputmethod.EditorInfo
 import android.widget.*
 
 class FloatService : Service() {
     private lateinit var wm: WindowManager
-    private var bubble: TextView? = null
+    private var bubble: View? = null
     private var panel: LinearLayout? = null
-    private var list: LinearLayout? = null
-
+    private var flagAdapter: FlagAdapter? = null
+    private var titleView: TextView? = null
+    private var query = ""
     private val type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+
+    // สีพาสเทลฟ้า
+    private val cAccent = Color.parseColor("#7FB0F5")
+    private val cTitle = Color.parseColor("#3E67B1")
+    private val cText = Color.parseColor("#45648F")
+    private val cHint = Color.parseColor("#9DB4D6")
+    private val cRow = Color.parseColor("#F4F9FF")
+    private val cLine = Color.parseColor("#D3E3FA")
+    private val cDel = Color.parseColor("#FF9DB8")
+
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-    private fun bg(color: Int, r: Int) = GradientDrawable().apply { setColor(color); cornerRadius = dp(r).toFloat() }
+
+    private fun box(color: Int, r: Int, stroke: Int = 0, sw: Int = 0) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(r).toFloat()
+        if (sw > 0) setStroke(dp(sw), stroke)
+    }
+
+    private fun field(h: String) = EditText(this).apply {
+        hint = h
+        textSize = 13f
+        setTextColor(cText)
+        setHintTextColor(cHint)
+        setSingleLine()
+        inputType = InputType.TYPE_CLASS_TEXT
+        background = box(Color.WHITE, 14, cLine, 1)
+        setPadding(dp(12), dp(8), dp(12), dp(8))
+    }
 
     override fun onBind(i: Intent?): IBinder? = null
 
@@ -33,14 +67,15 @@ class FloatService : Service() {
         showBubble()
     }
 
+    // ---------- ปุ่มลอย ----------
     private fun showBubble() {
         val lp = WindowManager.LayoutParams(dp(52), dp(52), type,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply {
             gravity = Gravity.TOP or Gravity.START; x = dp(8); y = dp(200)
         }
-        val v = TextView(this).apply {
-            text = "F"; textSize = 20f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
-            background = bg(Color.parseColor("#CC3F51B5"), 26)
+        val v = ImageView(this).apply {
+            setImageResource(R.drawable.bubble)
+            scaleType = ImageView.ScaleType.FIT_CENTER
         }
         var sx = 0; var sy = 0; var tx = 0f; var ty = 0f; var moved = false
         v.setOnTouchListener { _, e ->
@@ -59,66 +94,212 @@ class FloatService : Service() {
     }
 
     private fun togglePanel() { if (panel == null) showPanel() else hidePanel() }
-    private fun hidePanel() { panel?.let { wm.removeView(it) }; panel = null; list = null }
 
-    private fun showPanel() {
-        val lp = WindowManager.LayoutParams(dp(300), dp(420), type,
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL, PixelFormat.TRANSLUCENT).apply {
-            gravity = Gravity.CENTER
-            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-        }
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setPadding(dp(12), dp(12), dp(12), dp(12))
-            background = bg(Color.parseColor("#F2202124"), 16)
-        }
-        val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        head.addView(TextView(this).apply { text = "Flags"; setTextColor(Color.WHITE); textSize = 18f },
-            LinearLayout.LayoutParams(0, -2, 1f))
-        head.addView(Button(this).apply { text = "✕"; setOnClickListener { hidePanel() } })
-        root.addView(head)
-
-        val sv = ScrollView(this)
-        list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        sv.addView(list)
-        root.addView(sv, LinearLayout.LayoutParams(-1, 0, 1f))
-
-        val name = EditText(this).apply { hint = "ชื่อ flag"; setTextColor(Color.WHITE); setHintTextColor(Color.GRAY)
-            inputType = InputType.TYPE_CLASS_TEXT; setSingleLine() }
-        val value = EditText(this).apply { hint = "ค่า (true/false/ข้อความ)"; setTextColor(Color.WHITE); setHintTextColor(Color.GRAY)
-            inputType = InputType.TYPE_CLASS_TEXT; setSingleLine() }
-        val add = Button(this).apply { text = "เพิ่ม/อัปเดต"; setOnClickListener {
-            val n = name.text.toString().trim()
-            if (n.isNotEmpty()) { FlagStore.set(this@FloatService, n, FlagStore.parse(value.text.toString()))
-                name.text.clear(); value.text.clear(); refresh() } } }
-        root.addView(name); root.addView(value); root.addView(add)
-
-        wm.addView(root, lp); panel = root; refresh()
+    private fun hidePanel() {
+        panel?.let { try { wm.removeView(it) } catch (e: Exception) { } }
+        panel = null; flagAdapter = null; titleView = null; query = ""
     }
 
-    private fun refresh() {
-        val l = list ?: return
-        l.removeAllViews()
-        val o = FlagStore.load(this)
-        for (k in o.keys().asSequence().toList().sorted()) {
-            val v = o.get(k)
-            val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-            row.addView(TextView(this).apply { text = k; setTextColor(Color.WHITE); textSize = 13f },
-                LinearLayout.LayoutParams(0, -2, 1f))
-            if (v is Boolean) {
-                row.addView(Switch(this).apply { isChecked = v
-                    setOnCheckedChangeListener { _, c -> FlagStore.set(this@FloatService, k, c) } })
-            } else {
-                row.addView(EditText(this).apply { setText(v.toString()); setTextColor(Color.WHITE); setSingleLine()
-                    minWidth = dp(90); imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
-                    setOnEditorActionListener { t, _, _ -> FlagStore.set(this@FloatService, k, FlagStore.parse(t.text.toString())); false } })
+    // ---------- แผง flag ----------
+    private fun showPanel() {
+        val dm = resources.displayMetrics
+        val w = minOf(dp(320), (dm.widthPixels * 0.92f).toInt())
+        val h = minOf(dp(480), (dm.heightPixels * 0.78f).toInt())
+        val lp = WindowManager.LayoutParams(w, h, type,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL, PixelFormat.TRANSLUCENT).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = (dm.widthPixels - w) / 2; y = dp(40)
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
+        }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(12))
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(
+                Color.parseColor("#FAEAF3FF"), Color.parseColor("#FAC8DDFB"), Color.parseColor("#FAB4CEF7"))).apply {
+                cornerRadius = dp(24).toFloat()
+                setStroke(dp(3), Color.WHITE)
             }
-            row.addView(Button(this).apply { text = "🗑"; setOnClickListener { FlagStore.remove(this@FloatService, k); refresh() } })
-            l.addView(row)
+        }
+
+        // หัวแผง (ลากเพื่อย้ายแผงได้)
+        val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, 0, 0, dp(8)) }
+        val title = TextView(this).apply {
+            text = "☁ Flags"; textSize = 17f; typeface = Typeface.DEFAULT_BOLD; setTextColor(cTitle)
+            setShadowLayer(3f, 0f, 1f, Color.WHITE)
+        }
+        titleView = title
+        head.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
+        head.addView(TextView(this).apply {
+            text = "✕"; textSize = 13f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(cAccent) }
+            setOnClickListener { hidePanel() }
+        }, LinearLayout.LayoutParams(dp(30), dp(30)))
+        var sx = 0; var sy = 0; var tx = 0f; var ty = 0f
+        head.setOnTouchListener { _, e ->
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> { sx = lp.x; sy = lp.y; tx = e.rawX; ty = e.rawY }
+                MotionEvent.ACTION_MOVE -> {
+                    lp.x = sx + (e.rawX - tx).toInt(); lp.y = sy + (e.rawY - ty).toInt()
+                    wm.updateViewLayout(root, lp)
+                }
+            }
+            true
+        }
+        root.addView(head)
+
+        // ช่องค้นหา
+        val ad = FlagAdapter()
+        flagAdapter = ad
+        val search = field("🔍 ค้นหา flag").apply {
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: Editable?) { query = s?.toString().orEmpty(); ad.reload() }
+            })
+        }
+        root.addView(search, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+
+        // รายการ (ListView รีไซเคิล view จึงลื่นแม้มี flag เป็นพันตัว)
+        val lv = ListView(this).apply {
+            this.adapter = ad
+            divider = null
+            dividerHeight = dp(6)
+            selector = ColorDrawable(Color.TRANSPARENT)
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+        }
+        root.addView(lv, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        // แถวเพิ่ม flag
+        val addName = field("ชื่อ flag")
+        val addVal = field("ค่า")
+        val addBtn = TextView(this).apply {
+            text = "＋"; textSize = 20f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+            background = box(cAccent, 14)
+            setOnClickListener {
+                val n = addName.text.toString().trim()
+                if (n.isNotEmpty()) {
+                    FlagStore.set(this@FloatService, n, FlagStore.parse(addVal.text.toString()))
+                    addName.text.clear(); addVal.text.clear(); ad.reload()
+                }
+            }
+        }
+        val addRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        addRow.addView(addName, LinearLayout.LayoutParams(0, -2, 1.3f))
+        addRow.addView(addVal, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(6) })
+        addRow.addView(addBtn, LinearLayout.LayoutParams(dp(40), dp(38)).apply { leftMargin = dp(6) })
+        root.addView(addRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+
+        wm.addView(root, lp)
+        panel = root
+        ad.reload()
+    }
+
+    // ---------- Adapter ----------
+    private inner class FlagAdapter : BaseAdapter() {
+        var items: List<String> = emptyList()
+
+        fun reload() {
+            val all = FlagStore.names(this@FloatService)
+            val q = query.trim().lowercase()
+            items = if (q.isEmpty()) all else all.filter { it.lowercase().contains(q) }
+            notifyDataSetChanged()
+            titleView?.text = "☁ Flags (${all.size})"
+        }
+
+        override fun getCount() = items.size
+        override fun getItem(position: Int): Any = items[position]
+        override fun getItemId(position: Int) = position.toLong()
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+            val row = (convertView?.tag as? Row) ?: Row()
+            row.bind(items[position])
+            return row.root
+        }
+    }
+
+    private inner class Row {
+        var key = ""
+        var binding = false
+        val root = LinearLayout(this@FloatService)
+        private val name = TextView(this@FloatService)
+        private val sw = Switch(this@FloatService)
+        private val edit = EditText(this@FloatService)
+        private val del = TextView(this@FloatService)
+
+        init {
+            root.gravity = Gravity.CENTER_VERTICAL
+            root.setPadding(dp(10), dp(6), dp(8), dp(6))
+            root.background = box(cRow, 16, cLine, 1)
+
+            name.textSize = 12.5f
+            name.setTextColor(cText)
+            name.maxLines = 2
+            name.ellipsize = TextUtils.TruncateAt.END
+
+            val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
+            sw.thumbTintList = ColorStateList(states, intArrayOf(Color.WHITE, Color.WHITE))
+            sw.trackTintList = ColorStateList(states, intArrayOf(cAccent, Color.parseColor("#C7D8F0")))
+            sw.setOnCheckedChangeListener { _, c ->
+                if (!binding) FlagStore.set(this@FloatService, key, c)
+            }
+
+            edit.textSize = 12.5f
+            edit.setTextColor(cText)
+            edit.setSingleLine()
+            edit.inputType = InputType.TYPE_CLASS_TEXT
+            edit.imeOptions = EditorInfo.IME_ACTION_DONE
+            edit.background = box(Color.WHITE, 10, cLine, 1)
+            edit.setPadding(dp(8), dp(4), dp(8), dp(4))
+            edit.setOnEditorActionListener { _, _, _ -> commit(); false }
+            edit.setOnFocusChangeListener { _, has -> if (!has) commit() }
+
+            del.text = "✕"
+            del.textSize = 12f
+            del.gravity = Gravity.CENTER
+            del.setTextColor(Color.WHITE)
+            del.background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(cDel) }
+            del.setOnClickListener {
+                FlagStore.remove(this@FloatService, key)
+                flagAdapter?.reload()
+            }
+
+            root.addView(name, LinearLayout.LayoutParams(0, -2, 1f))
+            root.addView(sw, LinearLayout.LayoutParams(-2, -2))
+            root.addView(edit, LinearLayout.LayoutParams(dp(100), -2))
+            root.addView(del, LinearLayout.LayoutParams(dp(26), dp(26)).apply { leftMargin = dp(8) })
+            root.tag = this
+        }
+
+        private fun commit() {
+            if (binding || key.isEmpty() || edit.visibility != View.VISIBLE) return
+            FlagStore.set(this@FloatService, key, FlagStore.parse(edit.text.toString()))
+        }
+
+        fun bind(k: String) {
+            if (edit.hasFocus()) { commit(); edit.clearFocus() }
+            key = k
+            name.text = k
+            val v = FlagStore.get(this@FloatService, k)
+            binding = true
+            if (v is Boolean) {
+                sw.visibility = View.VISIBLE
+                edit.visibility = View.GONE
+                sw.isChecked = v
+            } else {
+                sw.visibility = View.GONE
+                edit.visibility = View.VISIBLE
+                edit.setText(v?.toString() ?: "")
+            }
+            binding = false
         }
     }
 
     override fun onDestroy() {
-        hidePanel(); bubble?.let { wm.removeView(it) }; bubble = null
+        hidePanel()
+        bubble?.let { try { wm.removeView(it) } catch (e: Exception) { } }
+        bubble = null
         super.onDestroy()
     }
 }
