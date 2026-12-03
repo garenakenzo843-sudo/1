@@ -4,12 +4,15 @@ import android.app.*
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
@@ -21,10 +24,15 @@ import android.widget.*
 class FloatService : Service() {
     private lateinit var wm: WindowManager
     private var bubble: View? = null
+    private var bubbleLp: WindowManager.LayoutParams? = null
     private var panel: LinearLayout? = null
     private var flagAdapter: FlagAdapter? = null
     private var titleView: TextView? = null
     private var query = ""
+    private val handler = Handler(Looper.getMainLooper())
+    @Volatile private var watching = false
+    @Volatile private var panelOpen = false
+    private var lastText: String? = null
     private val type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
 
     // สีพาสเทลฟ้า
@@ -37,6 +45,7 @@ class FloatService : Service() {
     private val cDel = Color.parseColor("#FF9DB8")
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun isLand() = resources.displayMetrics.let { it.widthPixels > it.heightPixels }
 
     private fun box(color: Int, r: Int, stroke: Int = 0, sw: Int = 0) = GradientDrawable().apply {
         setColor(color)
@@ -51,6 +60,7 @@ class FloatService : Service() {
         setHintTextColor(cHint)
         setSingleLine()
         inputType = InputType.TYPE_CLASS_TEXT
+        imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
         background = box(Color.WHITE, 14, cLine, 1)
         setPadding(dp(12), dp(8), dp(12), dp(8))
     }
@@ -65,6 +75,34 @@ class FloatService : Service() {
             .setSmallIcon(android.R.drawable.ic_menu_manage).build())
         wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         showBubble()
+        startWatch()
+    }
+
+    // ---------- อ่านไฟล์ ClientAppSettings.json แบบเรียลไทม์ ----------
+    private fun startWatch() {
+        watching = true
+        Thread {
+            while (watching) {
+                var wait = if (panelOpen) 1000L else 4000L
+                if (!FlagStore.isWatch(this)) {
+                    lastText = null
+                    wait = 1500L
+                } else if (System.currentTimeMillis() - FlagStore.lastLocalWrite > 2500) {
+                    val t = RootWriter.read()
+                    if (t != null && t != lastText) {
+                        val first = lastText == null
+                        lastText = t
+                        handler.post {
+                            // ครั้งแรกใช้เป็นค่าตั้งต้น ยกเว้นแอปยังว่างอยู่ให้นำเข้าเลย
+                            if (!first || FlagStore.names(this).isEmpty()) {
+                                if (FlagStore.applyExternal(this, t)) flagAdapter?.reload()
+                            }
+                        }
+                    }
+                }
+                try { Thread.sleep(wait) } catch (e: InterruptedException) { break }
+            }
+        }.start()
     }
 
     // ---------- ปุ่มลอย ----------
@@ -90,6 +128,7 @@ class FloatService : Service() {
             }
             true
         }
+        bubbleLp = lp
         wm.addView(v, lp); bubble = v
     }
 
@@ -97,18 +136,21 @@ class FloatService : Service() {
 
     private fun hidePanel() {
         panel?.let { try { wm.removeView(it) } catch (e: Exception) { } }
-        panel = null; flagAdapter = null; titleView = null; query = ""
+        panel = null; flagAdapter = null; titleView = null; query = ""; panelOpen = false
     }
 
     // ---------- แผง flag ----------
-    private fun showPanel() {
+    private fun showPanel(initialQuery: String = "") {
         val dm = resources.displayMetrics
-        val w = minOf(dp(320), (dm.widthPixels * 0.92f).toInt())
-        val h = minOf(dp(480), (dm.heightPixels * 0.78f).toInt())
+        val land = isLand()
+        val w = if (land) minOf(dp(620), (dm.widthPixels * 0.85f).toInt())
+                else minOf(dp(320), (dm.widthPixels * 0.92f).toInt())
+        val h = if (land) (dm.heightPixels * 0.90f).toInt()
+                else minOf(dp(480), (dm.heightPixels * 0.78f).toInt())
         val lp = WindowManager.LayoutParams(w, h, type,
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL, PixelFormat.TRANSLUCENT).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = (dm.widthPixels - w) / 2; y = dp(40)
+            x = (dm.widthPixels - w) / 2; y = if (land) (dm.heightPixels - h) / 2 else dp(40)
             softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
         }
 
@@ -151,7 +193,9 @@ class FloatService : Service() {
         // ช่องค้นหา
         val ad = FlagAdapter()
         flagAdapter = ad
+        query = initialQuery
         val search = field("🔍 ค้นหา flag").apply {
+            setText(initialQuery)
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -194,6 +238,7 @@ class FloatService : Service() {
 
         wm.addView(root, lp)
         panel = root
+        panelOpen = true
         ad.reload()
     }
 
@@ -206,7 +251,7 @@ class FloatService : Service() {
             val q = query.trim().lowercase()
             items = if (q.isEmpty()) all else all.filter { it.lowercase().contains(q) }
             notifyDataSetChanged()
-            titleView?.text = "☁ Flags (${all.size})"
+            titleView?.text = "☁ Flags (${all.size})" + (if (FlagStore.isWatch(this@FloatService)) " 🔄" else "")
         }
 
         override fun getCount() = items.size
@@ -249,7 +294,7 @@ class FloatService : Service() {
             edit.setTextColor(cText)
             edit.setSingleLine()
             edit.inputType = InputType.TYPE_CLASS_TEXT
-            edit.imeOptions = EditorInfo.IME_ACTION_DONE
+            edit.imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI
             edit.background = box(Color.WHITE, 10, cLine, 1)
             edit.setPadding(dp(8), dp(4), dp(8), dp(4))
             edit.setOnEditorActionListener { _, _, _ -> commit(); false }
@@ -267,7 +312,7 @@ class FloatService : Service() {
 
             root.addView(name, LinearLayout.LayoutParams(0, -2, 1f))
             root.addView(sw, LinearLayout.LayoutParams(-2, -2))
-            root.addView(edit, LinearLayout.LayoutParams(dp(100), -2))
+            root.addView(edit, LinearLayout.LayoutParams(if (isLand()) dp(200) else dp(100), -2))
             root.addView(del, LinearLayout.LayoutParams(dp(26), dp(26)).apply { leftMargin = dp(8) })
             root.tag = this
         }
@@ -296,7 +341,26 @@ class FloatService : Service() {
         }
     }
 
+    // หมุนจอ: จัดปุ่มให้อยู่ในจอและสร้างแผงใหม่ตามขนาดแนวตั้ง/แนวนอน
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val dm = resources.displayMetrics
+        val v = bubble
+        val blp = bubbleLp
+        if (v != null && blp != null) {
+            blp.x = blp.x.coerceIn(0, maxOf(0, dm.widthPixels - dp(52)))
+            blp.y = blp.y.coerceIn(0, maxOf(0, dm.heightPixels - dp(52)))
+            try { wm.updateViewLayout(v, blp) } catch (e: Exception) { }
+        }
+        if (panel != null) {
+            val q = query
+            hidePanel()
+            showPanel(q)
+        }
+    }
+
     override fun onDestroy() {
+        watching = false
         hidePanel()
         bubble?.let { try { wm.removeView(it) } catch (e: Exception) { } }
         bubble = null
