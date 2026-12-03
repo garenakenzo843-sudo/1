@@ -61,6 +61,7 @@ class FloatService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        Privileged.init(this)
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel("f", "Flag overlay", NotificationManager.IMPORTANCE_MIN))
         startForeground(1, Notification.Builder(this, "f").setContentTitle("Flag Overlay กำลังทำงาน")
