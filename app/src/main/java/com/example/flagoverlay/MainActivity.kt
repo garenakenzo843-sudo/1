@@ -60,6 +60,12 @@ class MainActivity : Activity() {
             }
         })
 
+        root.addView(Switch(this).apply {
+            text = "อ่านไฟล์แบบเรียลไทม์ (แก้ไฟล์แล้วแอปอัปเดตตาม)"
+            isChecked = FlagStore.isWatch(this@MainActivity)
+            setOnCheckedChangeListener { _, c -> FlagStore.setWatch(this@MainActivity, c) }
+        })
+
         root.addView(TextView(this).apply { text = "\nสำรอง/ย้ายโปรไฟล์" })
         btn("Export (คัดลอก JSON)") {
             (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager)
