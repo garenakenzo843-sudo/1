@@ -18,6 +18,13 @@ object RootWriter {
         ProcessBuilder("su", "-c", "rm -f $PATH").redirectErrorStream(true).start().waitFor() == 0
     } catch (e: Exception) { false }
 
+    /** อ่านไฟล์ด้วย root คืนค่า null ถ้าไม่มีไฟล์หรือไม่มีสิทธิ์ */
+    fun read(): String? = try {
+        val p = ProcessBuilder("su", "-c", "cat $PATH").redirectErrorStream(true).start()
+        val out = p.inputStream.bufferedReader().readText()
+        if (p.waitFor() == 0) out else null
+    } catch (e: Exception) { null }
+
     /** เขียนเบื้องหลัง คิวต่อกันทีละงาน ไม่บล็อก UI */
     fun writeAsync(json: String) { exec.execute { write(json) } }
 }
