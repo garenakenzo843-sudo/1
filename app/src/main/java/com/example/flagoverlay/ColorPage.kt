@@ -112,7 +112,9 @@ object ColorPage {
         }
 
         root.addView(TextView(c).apply {
-            text = "ต้องใช้ root • ถ้าสีเพี้ยนให้เลือก \"ค่าเริ่มต้น\" • ค่าจะรีเซ็ตเมื่อรีสตาร์ตเครื่อง"
+            text = "โหมด: ${Privileged.modeName(Privileged.mode(c))} • ถ้าสีเพี้ยนให้เลือก \"ค่าเริ่มต้น\" • ค่าจะรีเซ็ตเมื่อรีสตาร์ตเครื่อง" +
+                (if (Privileged.mode(c) == Privileged.SHIZUKU)
+                    "\nการปรับสีด้วย Shizuku อาจใช้ไม่ได้ในบางเครื่อง ถ้าสีไม่เปลี่ยนให้ใช้ Root" else "")
             textSize = 11.5f; setTextColor(Color.WHITE); setShadowLayer(4f, 0f, 1f, t.accentDark)
             setPadding(dp(4), dp(4), dp(4), dp(8))
         })
